@@ -8,4 +8,6 @@ PyPDF2
 sentence-transformers
 faiss-cpu
 google-generativeai
-
+torch
+transformers
+scikit-learn
