@@ -1,4 +1,4 @@
-# Full modified code (your original code + RAG additions)
+# Full modified code (original features preserved)
 import math
 import requests
 import json
@@ -11,8 +11,10 @@ import os
 import io
 import sys
 from typing import List, Dict, Tuple
+import gc
 
 # ---------- RAG / PDF / Embedding imports ----------
+# Keep lazy imports handled in build routine; try imports here but allow None
 try:
     import gdown
 except Exception:
@@ -46,14 +48,13 @@ DEFAULT_TARIFF_USD_PER_KWH = 0.12
 DEFAULT_TARIFF_PKR_PER_KWH = 60
 
 # ---------- Gemini Setup ----------
-# (You provided a key earlier; this code will attempt to initialize Gemini.)
+# (You provided a key earlier; this code will attempt to initialize Gemini if package available)
 try:
     import google.generativeai as genai
     genai.configure(api_key="AIzaSyCdfUNkrHnX3JJPPTXSuNuzi-uWiAM7aHI")
     try:
         gemini_model = genai.GenerativeModel("gemini-1.5-flash")
     except Exception:
-        # some genai installs return a factory; keep gemini_model as callable wrapper below
         gemini_model = None
 except Exception:
     genai = None
@@ -62,7 +63,7 @@ except Exception:
 # ---------- Globals ----------
 last_results = None  # will hold last compute_system() output for chatbot to reference
 
-# RAG globals
+# RAG globals (kept None until user chooses to init)
 RAG_INDEX = None
 RAG_META = None
 RAG_EMBEDDER = None
@@ -358,17 +359,12 @@ def generate_summary(results_df, monthly_df, cost_df):
 
 # ---------- RAG helpers ----------
 def drive_url_to_id(url: str) -> str:
-    # extract file id from known Google Drive share URL formats
-    # examples: https://drive.google.com/file/d/FILEID/view?usp=sharing
     try:
         parts = url.split('/')
         if "file" in parts:
-            idx = parts.index("d") if "d" in parts else None
-            # fallback: find 'd' -> next element file id
             for i,p in enumerate(parts):
                 if p == "d" and i+1 < len(parts):
                     return parts[i+1]
-        # fallback: parse query
         if "id=" in url:
             q = url.split("id=")[1]
             q = q.split('&')[0]
@@ -378,8 +374,14 @@ def drive_url_to_id(url: str) -> str:
     raise ValueError(f"Cannot parse drive id from URL: {url}")
 
 def download_pdf_from_drive(drive_url: str, dest_folder="rag_pdfs") -> str:
+    global gdown
     if gdown is None:
-        raise RuntimeError("gdown not installed. Install it in Colab with `pip install gdown`.")
+        # try import on demand (user may not have installed it)
+        try:
+            import gdown as _gdown
+            gdown = _gdown
+        except Exception:
+            raise RuntimeError("gdown not installed. Install it in the environment.")
     if not os.path.exists(dest_folder):
         os.makedirs(dest_folder, exist_ok=True)
     file_id = drive_url_to_id(drive_url)
@@ -387,13 +389,11 @@ def download_pdf_from_drive(drive_url: str, dest_folder="rag_pdfs") -> str:
     if os.path.exists(dest_path):
         print("Already downloaded:", dest_path)
         return dest_path
-    # gdown supports 'https://drive.google.com/uc?id=FILEID'
     url = f"https://drive.google.com/uc?id={file_id}"
     print("Downloading", url)
     try:
         gdown.download(url, dest_path, quiet=False)
     except Exception as e:
-        # Try wget fallback
         try:
             import urllib.request
             urllib.request.urlretrieve(url, dest_path)
@@ -402,8 +402,13 @@ def download_pdf_from_drive(drive_url: str, dest_folder="rag_pdfs") -> str:
     return dest_path
 
 def extract_text_from_pdf(path: str) -> str:
+    global PyPDF2
     if PyPDF2 is None:
-        raise RuntimeError("PyPDF2 not installed. Install with `pip install PyPDF2`.")
+        try:
+            import PyPDF2 as _PyPDF2
+            PyPDF2 = _PyPDF2
+        except Exception:
+            raise RuntimeError("PyPDF2 not installed. Install it in the environment.")
     text = []
     try:
         with open(path, "rb") as f:
@@ -420,7 +425,6 @@ def extract_text_from_pdf(path: str) -> str:
     return "\n".join(text)
 
 def chunk_text(text: str, chunk_size: int = 800, overlap: int = 200) -> List[str]:
-    # chunk by characters to keep simple (approx)
     if not text:
         return []
     chunks = []
@@ -439,26 +443,33 @@ def chunk_text(text: str, chunk_size: int = 800, overlap: int = 200) -> List[str
     return chunks
 
 def build_rag_index(drive_urls: List[str], model_name="all-MiniLM-L6-v2"):
-    global RAG_INDEX, RAG_EMBEDDER, RAG_META, RAG_DIM, RAG_INITIALIZED
+    """
+    Build RAG index (embeddings + FAISS). This is heavy; call only when user requests.
+    """
+    global RAG_INDEX, RAG_EMBEDDER, RAG_META, RAG_DIM, RAG_INITIALIZED, SentenceTransformer, faiss
 
-    # Check libs
+    # lazy import if necessary
     missing = []
-    if gdown is None:
-        missing.append("gdown")
-    if PyPDF2 is None:
-        missing.append("PyPDF2")
     if SentenceTransformer is None:
-        missing.append("sentence-transformers")
+        try:
+            from sentence_transformers import SentenceTransformer as _ST
+            SentenceTransformer = _ST
+        except Exception:
+            missing.append("sentence-transformers")
     if faiss is None:
-        missing.append("faiss")
+        try:
+            import faiss as _faiss
+            faiss = _faiss
+        except Exception:
+            missing.append("faiss")
+    # gdown and PyPDF2 handled in their functions
     if missing:
-        raise RuntimeError(f"Missing libraries for RAG: {missing}. Install them in Colab: pip install gdown PyPDF2 sentence-transformers faiss-cpu")
+        raise RuntimeError(f"Missing libraries for RAG: {missing}. Install them in the environment.")
 
     print("Loading embedding model:", model_name)
     RAG_EMBEDDER = SentenceTransformer(model_name)
 
-    all_embeddings = []
-    all_meta = []  # dicts with 'source' and 'text' and 'chunk_id'
+    all_meta = []
     for url in drive_urls:
         try:
             pdf_path = download_pdf_from_drive(url)
@@ -483,9 +494,8 @@ def build_rag_index(drive_urls: List[str], model_name="all-MiniLM-L6-v2"):
     RAG_DIM = dim
     # Create FAISS index (IndexFlatIP with normalized vectors for cosine sim)
     index = faiss.IndexFlatIP(dim)
-    # normalize embeddings for cosine using L2 norm
     faiss.normalize_L2(embeddings)
-    index.add(embeddings)
+    index.add(embeddings.astype('float32'))
     RAG_INDEX = index
     RAG_META = all_meta
     RAG_INITIALIZED = True
@@ -555,14 +565,13 @@ def _fallback_answer_based_on_last_results(user_message, last_results_local):
         "Ask a specific question about payback, monthly generation, costs, or batteries for targeted answers."
     )
 
-# ---------- Chatbot (modified to use RAG) ----------
+# ---------- Chatbot (modified to use RAG when available) ----------
 def chatbot_fn(user_message, history):
     global last_results, RAG_INITIALIZED, gemini_model
 
     if history is None:
         history = []
 
-    # Build retrieved context if RAG is ready
     retrieved_texts = []
     retrieved_sources = []
     rag_error = None
@@ -570,19 +579,16 @@ def chatbot_fn(user_message, history):
         if RAG_INITIALIZED:
             top_chunks = rag_retrieve(user_message, top_k=3)
             for t in top_chunks:
-                # we include a short excerpt and source
                 excerpt = t.get("text", "")
                 if len(excerpt) > 1000:
                     excerpt = excerpt[:1000] + "..."
                 retrieved_texts.append(excerpt)
                 retrieved_sources.append(t.get("source", "unknown"))
     except Exception as e:
-        # don't break the chat - record error and continue to fallback
         rag_error = str(e)
         retrieved_texts = []
         retrieved_sources = []
 
-    # Compose results_context from last_results (unchanged)
     results_context = ""
     if last_results:
         try:
@@ -598,14 +604,12 @@ def chatbot_fn(user_message, history):
         except Exception:
             results_context = "Latest computed results are available."
 
-    # Build prompt
     system_instructions = (
         "You are a helpful solar/renewable-energy assistant. Answer the user's question clearly and practically. "
         "If the user asks for numbers or references, state assumptions or mention missing details. "
         f"{results_context}\n"
     )
 
-    # If we have retrieved texts, include them as context with simple citations
     context_block = ""
     if retrieved_texts:
         context_block += "Use the following extracted document snippets to answer the question. Provide concise answers and cite the source filenames in square brackets. If the answer is not in the documents, say you couldn't find it and then answer from domain knowledge.\n\n"
@@ -617,7 +621,6 @@ def chatbot_fn(user_message, history):
         context_block += f"\n(Note: RAG retrieval had an error: {rag_error})\n"
 
     prompt = system_instructions + context_block
-    # Append recent chat history for context (keeps last few turns)
     try:
         if history:
             last_turns = history[-6:]
@@ -640,24 +643,20 @@ def chatbot_fn(user_message, history):
         print("Gemini generation error in RAG chatbot:", e)
         bot_reply = None
 
-    # If LLM did not produce a good answer, fallback to previous last-results fallback
     if not bot_reply or bot_reply.strip() == "":
         try:
-            # If we have retrieved snippets, give a short synthesized reply referencing them
             if retrieved_texts:
                 snippet_summaries = []
                 for i, s in enumerate(retrieved_texts):
                     snippet_summaries.append(f"Snippet {i+1} (from {retrieved_sources[i]}): {s[:250].replace(chr(10),' ')}")
                 combined = "\n".join(snippet_summaries)
                 bot_reply = f"I found the following relevant snippets from the documents:\n{combined}\n\nIf you'd like, I can quote more or search for a different phrase. Otherwise, here's a quick answer based on these documents and domain knowledge:\n\n"
-                # append fallback answer based on last results if relevant
                 bot_reply += _fallback_answer_based_on_last_results(user_message, last_results)
             else:
                 bot_reply = _fallback_answer_based_on_last_results(user_message, last_results)
         except Exception:
             bot_reply = "Sorry, I couldn't generate an answer. Try re-running the feasibility check or ask a simpler question."
 
-    # update history
     if isinstance(history, list):
         history = history + [(user_message, bot_reply)]
     else:
@@ -720,10 +719,38 @@ def run_gradio(
 
     return results_df, monthly_df, cost_df, summary_text
 
-# ---------- Build Gradio interface ----------
+# ---------- Functions to control RAG from UI ----------
+def init_rag_button():
+    """
+    Build the RAG index on demand. This is heavy; call only when you need document retrieval.
+    """
+    global RAG_INITIALIZED
+    if RAG_INITIALIZED:
+        return "RAG already initialized."
+    try:
+        build_rag_index(RAG_DOC_SOURCES, model_name="all-MiniLM-L6-v2")
+        return "RAG initialization completed successfully."
+    except Exception as e:
+        return f"RAG initialization failed: {e}"
+
+def clear_rag_button():
+    """
+    Clear/free RAG resources. Attempt to call garbage collection.
+    """
+    global RAG_INDEX, RAG_META, RAG_EMBEDDER, RAG_DIM, RAG_INITIALIZED
+    RAG_INDEX = None
+    RAG_META = None
+    RAG_EMBEDDER = None
+    RAG_DIM = None
+    RAG_INITIALIZED = False
+    gc.collect()
+    return "RAG cleared and memory freed (best-effort)."
+
+# Build Gradio interface
 with gr.Blocks() as demo:
     gr.Markdown("## ☀️ Solar Feasibility Analyzer")
     gr.Markdown("AI-powered tool to assess solar potential, costs, and savings for your property.")
+
     with gr.Row():
         with gr.Column(scale=1):
             address = gr.Textbox(label="Address", placeholder="e.g., Islamabad, Pakistan")
@@ -765,7 +792,7 @@ with gr.Blocks() as demo:
     )
 
     gr.Markdown("## 💬 Ask the Solar Feasibility Chatbot (RAG)")
-    chatbot = gr.Chatbot(label="Energy Assistant (RAG)")
+    chatbot = gr.Chatbot(label="Energy Assistant (RAG)")  # keep original tuple-style history to avoid breaking existing handler
     chat_state = gr.State(value=[])
     msg = gr.Textbox(label="Your Question", placeholder="Ask about solar sizing, payback, batteries, shading, or ask document-specific questions...")
     send = gr.Button("Send")
@@ -780,19 +807,17 @@ with gr.Blocks() as demo:
         return [], []
     clear.click(_clear_chat, inputs=None, outputs=[chatbot, chat_state])
 
-# ---------- Initialize RAG index at startup ----------
-def init_rag_safe():
-    try:
-        print("Initializing RAG index ...")
-        build_rag_index(RAG_DOC_SOURCES, model_name="all-MiniLM-L6-v2")
-        print("RAG index ready.")
-    except Exception as e:
-        print("RAG initialization failed:", e)
-        print("If running in Colab, install dependencies: pip install gdown PyPDF2 sentence-transformers faiss-cpu")
-        # do not crash app; RAG remains disabled (RAG_INITIALIZED False)
+    # RAG control buttons & status
+    with gr.Row():
+        init_rag_btn = gr.Button("Build Document Index (RAG)")
+        clear_rag_btn = gr.Button("Clear RAG Index")
+        rag_status = gr.Textbox(label="RAG Status / Messages", interactive=False, lines=2)
 
-# Run RAG init now (synchronous)
-init_rag_safe()
+    init_rag_btn.click(init_rag_button, inputs=None, outputs=rag_status)
+    clear_rag_btn.click(clear_rag_button, inputs=None, outputs=rag_status)
+
+# Note: RAG initialization is NOT run automatically at startup anymore.
+# This prevents the Spaces container from exceeding memory limits on launch.
 
 # Launch app (Hugging Face-compatible)
 if __name__ == "__main__":
