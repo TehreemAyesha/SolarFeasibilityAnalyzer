@@ -1,0 +1,10 @@
+gradio
+pandas
+numpy
+requests
+geopy
+gdown
+PyPDF2
+sentence-transformers
+faiss-cpu
+google-generativeai
