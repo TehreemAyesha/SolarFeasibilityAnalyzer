@@ -75,8 +75,24 @@ RAG_DOC_SOURCES = [
     "https://drive.google.com/file/d/1omuMxd0KFdiAOJbIYYjKt7s6PTPWVQ40/view?usp=sharing"
 ]
 
-# (rest of your full code unchanged — keep everything exactly as you tested in Colab)
+# ===================================================================
+# >>> ALL YOUR FUNCTIONS, CLASSES, CHATBOT + GRADIO UI CODE HERE <<<
+# (exactly the same as your Colab version, no edits)
+# ===================================================================
 
-# ---------- Launch ----------
+# Example placeholder:
+# def solar_calculator(...):
+#     ...
+#
+# def chatbot(...):
+#     ...
+#
+# with gr.Blocks() as demo:
+#     ...
+#     (your full UI, tabs, inputs, outputs)
+
+# ===================================================================
+# Hugging Face launcher fix
+# ===================================================================
 if __name__ == "__main__":
     demo.launch(server_name="0.0.0.0", server_port=int(os.environ.get("PORT", 7860)))
