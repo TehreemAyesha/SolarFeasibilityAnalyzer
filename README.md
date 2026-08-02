@@ -213,6 +213,3 @@ https://huggingface.co/TehreemAyesha
 
 ---
 
-# License
-
-This project is released under the MIT License.
