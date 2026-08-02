@@ -1,15 +1,3 @@
----
-title: Solar Feasibility Analyzer
-emoji: ☀️
-colorFrom: yellow
-colorTo: orange
-sdk: gradio
-sdk_version: 5.46.1
-app_file: app.py
-pinned: false
-short_description: AI-powered solar feasibility assessment and recommendation platform.
----
-
 # ☀️ Solar Feasibility Analyzer
 
 An AI-powered application that helps homeowners, businesses, and organizations evaluate the feasibility of installing rooftop solar photovoltaic (PV) systems.
